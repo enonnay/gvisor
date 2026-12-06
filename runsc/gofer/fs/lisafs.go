@@ -111,6 +111,11 @@ type Config struct {
 var procSelfFD *rwfd.FD
 var usePathControlFD bool
 
+// UsesPathControlFDs reports whether startup enabled O_PATH control FDs.
+func UsesPathControlFDs() bool {
+	return usePathControlFD
+}
+
 // OpenProcSelfFD opens the /proc/self/fd directory, which will be used to
 // reopen file descriptors.
 func OpenProcSelfFD(path string) error {
@@ -206,8 +211,6 @@ func (i *connectionImpl) Mount(c *lisafs.Connection, mountNode *lisafs.Node) (*l
 	rootFD := &controlFDLisa{
 		hostFD:         rootHostFD,
 		writableHostFD: atomicbitops.FromInt32(-1),
-		devMajor:       stat.DevMajor,
-		devMinor:       stat.DevMinor,
 		isAutofs:       isAutofs,
 		isMountPoint:   true,
 	}
@@ -276,10 +279,7 @@ type controlFDLisa struct {
 	// exactly once.
 	writableHostFD atomicbitops.Int32
 
-	// devMajor, devMinor, and isAutofs record mount identity for directories so
-	// child lookups avoid fstatfs(2) and directory reopens on non-autofs mounts.
-	devMajor uint32
-	devMinor uint32
+	// isAutofs reports whether this directory resides on an autofs mount.
 	isAutofs bool
 
 	// isMountpoint indicates whether this FD represents the mount point for its
@@ -293,7 +293,7 @@ var _ lisafs.ControlFDImpl = (*controlFDLisa)(nil)
 //
 // +checklocksread:parent.ControlFD.conn.server.renameMu
 // +checklocksexclude:parent.ControlFD.conn.fdsMu
-func newControlFDLisa(hostFD int, parent *controlFDLisa, name string, mode linux.FileMode, devMajor, devMinor uint32, isAutofs bool) *controlFDLisa {
+func newControlFDLisa(hostFD int, parent *controlFDLisa, name string, mode linux.FileMode, isAutofs bool) *controlFDLisa {
 	var (
 		childFD    *controlFDLisa
 		childNode  *lisafs.Node
@@ -321,8 +321,6 @@ func newControlFDLisa(hostFD int, parent *controlFDLisa, name string, mode linux
 	})
 	childFD.hostFD = hostFD
 	childFD.writableHostFD = atomicbitops.FromInt32(-1)
-	childFD.devMajor = devMajor
-	childFD.devMinor = devMinor
 	childFD.isAutofs = isAutofs
 	// Conn returns parent.ControlFD.conn, whose server rename lock is required
 	// on entry. checklocks does not retain that identity across the accessor.
@@ -528,12 +526,11 @@ func (fd *controlFDLisa) walkHostFD(name string, stat *unix.Statx_t) (int, bool,
 func (fd *controlFDLisa) openChildControlFD(name string, extraFlags int, stat *unix.Statx_t) (int, bool, error) {
 	impl := fd.Conn().Impl().(*connectionImpl)
 	hint := fsutil.ControlFDHint{
-		UsePath:        usePathControlFD,
-		HasParent:      true,
-		ParentDevMajor: fd.devMajor,
-		ParentDevMinor: fd.devMinor,
-		ParentIsAutofs: fd.isAutofs,
-		CanFstatfs:     !impl.config.NoHostFSAccess,
+		UsePath:          usePathControlFD,
+		HasParent:        true,
+		RequireDirectory: extraFlags&unix.O_DIRECTORY != 0,
+		ParentIsAutofs:   fd.isAutofs,
+		CanFstatfs:       !impl.config.NoHostFSAccess,
 	}
 	return fsutil.OpenControlFD(ProcSelfFD(), hint, func(flags int) (int, error) {
 		return unix.Openat(fd.hostFD, name, flags|openFlags|extraFlags, 0)
@@ -558,7 +555,7 @@ func (fd *controlFDLisa) Walk(name string) (*lisafs.ControlFD, lisafs.Statx, err
 		return nil, lisafs.Statx{}, err
 	}
 
-	return newControlFDLisa(childHostFD, fd, name, linux.FileMode(stat.Mode), stat.DevMajor, stat.DevMinor, isAutofs).FD(), stat, nil
+	return newControlFDLisa(childHostFD, fd, name, linux.FileMode(stat.Mode), isAutofs).FD(), stat, nil
 }
 
 // WalkStat implements lisafs.ControlFDImpl.WalkStat.
@@ -760,7 +757,7 @@ func (fd *controlFDLisa) OpenCreate(mode linux.FileMode, uid lisafs.UID, gid lis
 	}
 	cu.Release()
 
-	childFD := newControlFDLisa(childHostFD, fd, name, linux.ModeRegular, childStat.DevMajor, childStat.DevMinor, false)
+	childFD := newControlFDLisa(childHostFD, fd, name, linux.ModeRegular, false)
 	newFD := childFD.newOpenFDLisa(newHostFD, uint32(flags))
 
 	// Donate FD because open(O_CREAT|O_EXCL) always creates a regular file.
@@ -809,7 +806,7 @@ func (fd *controlFDLisa) Mkdir(mode linux.FileMode, uid lisafs.UID, gid lisafs.G
 	}
 
 	cu.Release()
-	return newControlFDLisa(childDirFd, fd, name, linux.ModeDirectory, childDirStat.DevMajor, childDirStat.DevMinor, isAutofs).FD(), childDirStat, nil
+	return newControlFDLisa(childDirFd, fd, name, linux.ModeDirectory, isAutofs).FD(), childDirStat, nil
 }
 
 // Mknod implements lisafs.ControlFDImpl.Mknod.
@@ -863,7 +860,7 @@ func (fd *controlFDLisa) Mknod(mode linux.FileMode, uid lisafs.UID, gid lisafs.G
 	}
 	cu.Release()
 
-	return newControlFDLisa(childFD, fd, name, mode, childStat.DevMajor, childStat.DevMinor, false).FD(), childStat, nil
+	return newControlFDLisa(childFD, fd, name, mode, false).FD(), childStat, nil
 }
 
 // Symlink implements lisafs.ControlFDImpl.Symlink.
@@ -898,7 +895,7 @@ func (fd *controlFDLisa) Symlink(name string, target string, uid lisafs.UID, gid
 		return nil, lisafs.Statx{}, err
 	}
 	cu.Release()
-	return newControlFDLisa(symlinkFD, fd, name, linux.ModeSymlink, symlinkStat.DevMajor, symlinkStat.DevMinor, false).FD(), symlinkStat, nil
+	return newControlFDLisa(symlinkFD, fd, name, linux.ModeSymlink, false).FD(), symlinkStat, nil
 }
 
 // Link implements lisafs.ControlFDImpl.Link.
@@ -940,7 +937,7 @@ func (fd *controlFDLisa) Link(dir lisafs.ControlFDImpl, name string) (*lisafs.Co
 	// LinkAtHandler obtains source and destination from the same connection.
 	// Its rename lock is held; checklocks loses the destination owner through
 	// the ControlFDImpl interface and this type assertion.
-	return newControlFDLisa(linkFD, dirFD, name, linux.FileMode(linkStat.Mode), linkStat.DevMajor, linkStat.DevMinor, false).FD(), linkStat, nil // +checklocksignore
+	return newControlFDLisa(linkFD, dirFD, name, linux.FileMode(linkStat.Mode), false).FD(), linkStat, nil // +checklocksignore
 }
 
 // StatFS implements lisafs.ControlFDImpl.StatFS.
@@ -1254,7 +1251,7 @@ func (fd *controlFDLisa) BindAt(name string, sockType uint32, mode linux.FileMod
 	}
 	cu.Release()
 
-	socketControlFD := newControlFDLisa(sockFileFD, fd, name, linux.ModeSocket, sockStat.DevMajor, sockStat.DevMinor, false)
+	socketControlFD := newControlFDLisa(sockFileFD, fd, name, linux.ModeSocket, false)
 	boundSocketFD := &boundSocketFDLisa{
 		sock: os.NewFile(uintptr(sockFD), socketPath),
 	}

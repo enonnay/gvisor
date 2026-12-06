@@ -84,10 +84,12 @@ type Options struct {
 	UDSCreateEnabled bool
 	ProfileEnabled   bool
 	HostFS           HostFSAccess
-	ProcSelfFD       uint32
-	CgoEnabled       bool
-	VendorSyscalls   precompiledseccomp.VarSyscallNumbers
-	ExtraRules       []seccomp.SyscallRules
+	// UsePathControlFDs adds the pathname syscalls needed by O_PATH control FDs.
+	UsePathControlFDs bool
+	ProcSelfFD        uint32
+	CgoEnabled        bool
+	VendorSyscalls    precompiledseccomp.VarSyscallNumbers
+	ExtraRules        []seccomp.SyscallRules
 }
 
 // vendorSyscalls is the set of vendor-specific syscalls that the gofer may
@@ -123,6 +125,7 @@ func (opt Options) ConfigKey() string {
 	fmt.Fprintf(&sb, "UDSCreateEnabled=%t ", opt.UDSCreateEnabled)
 	fmt.Fprintf(&sb, "ProfileEnabled=%t ", opt.ProfileEnabled)
 	fmt.Fprintf(&sb, "HostFS=%v ", opt.HostFS)
+	fmt.Fprintf(&sb, "UsePathControlFDs=%t ", opt.HostFS != HostFSNone && opt.UsePathControlFDs)
 	fmt.Fprintf(&sb, "Instrumentation=%t ", isInstrumentationEnabled())
 	fmt.Fprintf(&sb, "CgoEnabled=%t ", opt.CgoEnabled)
 	fmt.Fprintf(&sb, "VendorSyscalls=%q ", opt.VendorSyscalls.Key())
@@ -161,7 +164,11 @@ func (opt Options) Vars() precompiledseccomp.Values {
 	vars.SetUint64(filter.SelfPIDVarName, uint64(os.Getpid()))
 	switch opt.HostFS {
 	case HostFSNone:
-	case HostFSReadOnly, HostFSReadWriteExistingFiles, HostFSReadWrite:
+	case HostFSReadOnly:
+		if opt.UsePathControlFDs {
+			vars[procSelfFDVarName] = opt.ProcSelfFD
+		}
+	case HostFSReadWriteExistingFiles, HostFSReadWrite:
 		vars[procSelfFDVarName] = opt.ProcSelfFD
 	default:
 		panic(fmt.Sprintf("unknown HostFSAccess: %v", opt.HostFS))
@@ -203,7 +210,10 @@ func rules(opt Options, vars precompiledseccomp.Values) (seccomp.SyscallRules, s
 	}
 	s.Merge(filter.InstrumentationFilters())
 	if opt.HostFS >= HostFSReadOnly {
-		s.Merge(hostFSReadSyscalls(vars[procSelfFDVarName]))
+		s.Merge(hostFSReadSyscalls)
+		if opt.UsePathControlFDs {
+			s.Merge(hostFSPathControlFDSyscalls(opt.HostFS, vars[procSelfFDVarName]))
+		}
 	}
 	if opt.HostFS >= HostFSReadWriteExistingFiles {
 		s.Merge(hostFSReadWriteExistingFilesSyscalls(vars[procSelfFDVarName]))

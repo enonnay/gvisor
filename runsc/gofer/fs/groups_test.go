@@ -226,7 +226,7 @@ func TestControlFDDirOPathAndNoHostFS(t *testing.T) {
 			usePath:        true,
 			noHostFSAccess: true,
 			wantFileOPath:  true,
-			wantDirOPath:   false,
+			wantDirOPath:   true,
 		},
 		{
 			name:           "fallback_oldKernel",
@@ -319,7 +319,7 @@ func runHostFSNoneMountHelper(mode, filePath, dirPath string) {
 	case "allowed":
 		cases = []mountCase{
 			{label: "file", path: filePath, noHostFSAccess: true, wantOPath: true},
-			{label: "dir", path: dirPath, noHostFSAccess: true, wantOPath: false},
+			{label: "dir", path: dirPath, noHostFSAccess: true, wantOPath: true},
 		}
 	case "fstatfs_blocked":
 		cases = []mountCase{

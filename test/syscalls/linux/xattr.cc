@@ -65,11 +65,17 @@ TEST_F(XattrTest, FileDescriptorXattrsAfterUnlink) {
   // The FUSE test server resolves xattrs by pathname and cannot operate
   // on an unlinked inode.
   SKIP_IF(absl::NullSafeStringView(getenv("GVISOR_FUSE_TEST")) == "TRUE");
+  // Legacy lisafs rejects xattrs on deleted nodes. DirectFS continues to
+  // support them via the readable control FD in legacy mode.
   if (IsRunningOnRunsc()) {
-    const auto host = ASSERT_NO_ERRNO_AND_VALUE(GetHostKernelVersion());
-    // Gofer needs the host xattrat syscalls to keep addressing the
-    // original inode after unlink.
-    SKIP_IF(host.major < 6 || (host.major == 6 && host.minor < 13));
+    const auto directfs = absl::NullSafeStringView(getenv("GVISOR_DIRECTFS"));
+    const auto proc_xattrs =
+        absl::NullSafeStringView(getenv("GVISOR_HOST_PROC_XATTRS"));
+    ASSERT_TRUE(directfs == "TRUE" || directfs == "FALSE")
+        << "test/runner must set GVISOR_DIRECTFS";
+    ASSERT_TRUE(proc_xattrs == "TRUE" || proc_xattrs == "FALSE")
+        << "test/runner must set GVISOR_HOST_PROC_XATTRS";
+    SKIP_IF(directfs == "FALSE" && proc_xattrs == "FALSE");
   }
   const DisableSave disable_save;  // Restore recreates the unlinked inode.
   const char* path = test_file_name_.c_str();

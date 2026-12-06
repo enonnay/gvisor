@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/capability.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -72,8 +73,11 @@ TEST(CreateTest, HonorsUmask) {
 
 TEST(CreateTest, WriteOnlyCreateWithNoPermissions) {
   if (IsRunningOnRunsc()) {
-    const auto host = ASSERT_NO_ERRNO_AND_VALUE(GetHostKernelVersion());
-    SKIP_IF(host.major < 6 || (host.major == 6 && host.minor < 13));
+    const auto proc_xattrs =
+        absl::NullSafeStringView(getenv("GVISOR_HOST_PROC_XATTRS"));
+    ASSERT_TRUE(proc_xattrs == "TRUE" || proc_xattrs == "FALSE")
+        << "test/runner must set GVISOR_HOST_PROC_XATTRS";
+    SKIP_IF(proc_xattrs == "FALSE");
   }
   const DisableSave disable_save;  // The pathname cannot be reopened for I/O.
   const auto dir = ASSERT_NO_ERRNO_AND_VALUE(TempPath::CreateDir());

@@ -16,6 +16,7 @@ package fsutil
 
 import (
 	"bytes"
+	"os"
 	"strconv"
 	"unsafe"
 
@@ -27,22 +28,24 @@ import (
 // UnixDirentMaxSize is the maximum size of unix.Dirent in bytes.
 var UnixDirentMaxSize = int(unsafe.Sizeof(unix.Dirent{}))
 
-// SupportsProcXattrs reports whether the host kernel and outer seccomp policy
-// allow the Linux 6.13+ *xattrat(2) syscalls with procFD, an open handle to
-// the procfs fd directory.
+// SupportsProcXattrs reports whether the host allows *xattrat(2) with
+// procFD, a handle to the procfs fd directory. Call it at startup, while host
+// procfs is mounted and before installing the process's seccomp filter.
 func SupportsProcXattrs(procFD int) bool {
 	if procFD < 0 {
 		return false
 	}
-	// Avoid invoking *xattrat(2) on kernels older than 6.13 so strict outer
-	// seccomp policies (e.g. SECCOMP_RET_KILL on unknown syscalls) do not
-	// terminate startup.
 	if ver, err := hostos.KernelVersion(); err != nil || ver.LessThan(6, 13) {
 		return false
 	}
-	// With lookup flags zero, the empty pathname always fails without
-	// accessing a file. A parent seccomp policy can reject a subset of
-	// the xattrat syscalls, so check each operation.
+	// An inherited seccomp filter can kill the process instead of returning
+	// an errno. Only probe when procfs confirms that there is no filter.
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil || !seccompDisabled(status) {
+		return false
+	}
+	// With lookup flags zero, an empty pathname fails without accessing a file.
+	// Check each syscall so a missing syscall selects the legacy mode.
 	const name = "user.gvisor_probe"
 	if _, err := procXattr(unix.SYS_GETXATTRAT, procFD, "", name, nil, 0); err != unix.ENOENT {
 		return false
@@ -54,6 +57,15 @@ func SupportsProcXattrs(procFD int) bool {
 		return false
 	}
 	return removeProcXattr(procFD, "", name) == unix.ENOENT
+}
+
+func seccompDisabled(status []byte) bool {
+	for line := range bytes.Lines(status) {
+		if value, ok := bytes.CutPrefix(line, []byte("Seccomp:")); ok {
+			return bytes.Equal(bytes.TrimSpace(value), []byte("0"))
+		}
+	}
+	return false
 }
 
 // GetProcXattr reads a file's xattr through its procfs magic link.

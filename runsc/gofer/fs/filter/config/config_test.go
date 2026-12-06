@@ -31,18 +31,19 @@ func TestOptionsConfigKey(t *testing.T) {
 	// mutateFn mutates the value of a specific Options field.
 	type mutateFn func(opt *Options)
 
-	var defaultOpt Options
+	defaultOpt := Options{HostFS: HostFSReadOnly}
 
 	// Map of `Options` struct field names mapped to a function to mutate them.
 	// This should only contain fields which influence the configuration.
 	// Calling the mutation function of these should change the value of
 	// `Options.ConfigKey`.
 	configFields := map[string]mutateFn{
-		"UDSOpenEnabled":   func(opt *Options) { opt.UDSOpenEnabled = !opt.UDSOpenEnabled },
-		"UDSCreateEnabled": func(opt *Options) { opt.UDSCreateEnabled = !opt.UDSCreateEnabled },
-		"ProfileEnabled":   func(opt *Options) { opt.ProfileEnabled = !opt.ProfileEnabled },
-		"HostFS":           func(opt *Options) { opt.HostFS = (opt.HostFS + 1) % (HostFSReadWrite + 1) },
-		"CgoEnabled":       func(opt *Options) { opt.CgoEnabled = !opt.CgoEnabled },
+		"UDSOpenEnabled":    func(opt *Options) { opt.UDSOpenEnabled = !opt.UDSOpenEnabled },
+		"UDSCreateEnabled":  func(opt *Options) { opt.UDSCreateEnabled = !opt.UDSCreateEnabled },
+		"ProfileEnabled":    func(opt *Options) { opt.ProfileEnabled = !opt.ProfileEnabled },
+		"UsePathControlFDs": func(opt *Options) { opt.UsePathControlFDs = !opt.UsePathControlFDs },
+		"HostFS":            func(opt *Options) { opt.HostFS = (opt.HostFS + 1) % (HostFSReadWrite + 1) },
+		"CgoEnabled":        func(opt *Options) { opt.CgoEnabled = !opt.CgoEnabled },
 		"ExtraRules": func(opt *Options) {
 			if len(opt.ExtraRules) == 0 {
 				opt.ExtraRules = []seccomp.SyscallRules{
@@ -321,9 +322,19 @@ func TestHostFSAccessSyscalls(t *testing.T) {
 		never = HostFSReadWrite + 1
 	)
 	atFDCWD := int64(linux.AT_FDCWD)
-	compiled := make(map[HostFSAccess]bpf.Program)
+	type filterMode struct {
+		hostFS            HostFSAccess
+		usePathControlFDs bool
+	}
+	compiled := make(map[filterMode]bpf.Program)
 	for hostFS := HostFSNone; hostFS < never; hostFS++ {
-		compiled[hostFS] = compileFilter(t, Options{HostFS: hostFS, ProcSelfFD: procSelfFD})
+		for _, usePath := range []bool{false, true} {
+			compiled[filterMode{hostFS, usePath}] = compileFilter(t, Options{
+				HostFS:            hostFS,
+				ProcSelfFD:        procSelfFD,
+				UsePathControlFDs: usePath,
+			})
+		}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -371,9 +382,21 @@ func TestHostFSAccessSyscalls(t *testing.T) {
 		{"symlinkat", unix.SYS_SYMLINKAT, [6]uint64{ptr, fd, ptr}, HostFSReadWrite},
 		{"unlinkat", unix.SYS_UNLINKAT, [6]uint64{fd, ptr, 0}, HostFSReadWrite},
 	} {
-		for hostFS, program := range compiled {
-			if allowed, want := filterAllows(t, program, tc.sysno, tc.args), hostFS >= tc.from; allowed != want {
-				t.Errorf("HostFS=%v %s: allowed=%t, want %t", hostFS, tc.name, allowed, want)
+		for mode, program := range compiled {
+			from := tc.from
+			if !mode.usePathControlFDs {
+				switch tc.sysno {
+				case unix.SYS_GETXATTRAT, unix.SYS_LISTXATTRAT, unix.SYS_SETXATTRAT, unix.SYS_REMOVEXATTRAT:
+					from = never
+				case unix.SYS_UTIMENSAT:
+					if tc.name == "utimensat proc FD" {
+						from = never
+					}
+				}
+			}
+			want := mode.hostFS >= from
+			if allowed := filterAllows(t, program, tc.sysno, tc.args); allowed != want {
+				t.Errorf("HostFS=%v UsePathControlFDs=%t %s: allowed=%t, want %t", mode.hostFS, mode.usePathControlFDs, tc.name, allowed, want)
 			}
 		}
 	}

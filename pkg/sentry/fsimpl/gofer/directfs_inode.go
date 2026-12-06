@@ -47,6 +47,11 @@ const (
 var procSelfFD = -1
 var usePathControlFD bool
 
+// UsesPathControlFDs reports whether startup enabled O_PATH control FDs.
+func UsesPathControlFDs() bool {
+	return usePathControlFD
+}
+
 // SetProcSelfFD sets procSelfFD. It must be called before any filesystem with
 // directfs enabled is created.
 func SetProcSelfFD(fd int) {
@@ -64,12 +69,11 @@ func reopenFD(hostFD int, flags int) (int, error) {
 
 func (i *directfsInode) openChildControlFD(name string, extraFlags int, stat *unix.Statx_t) (int, bool, error) {
 	hint := fsutil.ControlFDHint{
-		UsePath:        usePathControlFD,
-		HasParent:      true,
-		ParentDevMajor: i.inoKey.devMajor,
-		ParentDevMinor: i.inoKey.devMinor,
-		ParentIsAutofs: i.isAutofs,
-		CanFstatfs:     true,
+		UsePath:          usePathControlFD,
+		HasParent:        true,
+		RequireDirectory: extraFlags&unix.O_DIRECTORY != 0,
+		ParentIsAutofs:   i.isAutofs,
+		CanFstatfs:       true,
 	}
 	return fsutil.OpenControlFD(procSelfFD, hint, func(flags int) (int, error) {
 		return unix.Openat(i.controlFD, name, flags|hostOpenFlags|extraFlags, 0)

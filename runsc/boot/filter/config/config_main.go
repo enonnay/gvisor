@@ -401,7 +401,7 @@ func cpuProfilerFilters() seccomp.SyscallRules {
 
 // hostFilesystemFilters returns the syscalls that directfs needs for the given
 // access to the host filesystem.
-func hostFilesystemFilters(access HostFSAccess, vars precompiledseccomp.Values) seccomp.SyscallRules {
+func hostFilesystemFilters(access HostFSAccess, usePathControlFDs bool, vars precompiledseccomp.Values) seccomp.SyscallRules {
 	// procSelfFD is the directory FD through which directfs reopens host FDs
 	// by following their magic links (see gofer.SetProcSelfFD).
 	procSelfFD := vars[procSelfFDVarName]
@@ -460,21 +460,6 @@ func hostFilesystemFilters(access HostFSAccess, vars precompiledseccomp.Values) 
 			seccomp.AnyValue{},
 			seccomp.AnyValue{},
 		},
-		// The Sentry uses numeric names in the procfs fd directory.
-		// Absolute paths are confined by its chroot.
-		unix.SYS_GETXATTRAT: seccomp.PerArg{
-			seccomp.EqualTo(procSelfFD),
-			seccomp.AnyValue{}, // Pathname.
-			seccomp.EqualTo(0), // Follow the procfs magic link.
-			seccomp.AnyValue{},
-			seccomp.AnyValue{},
-			seccomp.EqualTo(16), // sizeof(struct xattr_args).
-		},
-		unix.SYS_LISTXATTRAT: seccomp.PerArg{
-			seccomp.EqualTo(procSelfFD),
-			seccomp.AnyValue{}, // Pathname.
-			seccomp.EqualTo(0), // Follow the procfs magic link.
-		},
 		unix.SYS_FGETXATTR: seccomp.PerArg{
 			seccomp.NonNegativeFD{},
 			seccomp.AnyValue{},
@@ -498,6 +483,25 @@ func hostFilesystemFilters(access HostFSAccess, vars precompiledseccomp.Values) 
 			seccomp.AnyValue{},
 		},
 	})
+	if usePathControlFDs {
+		rules.Merge(seccomp.MakeSyscallRules(map[uintptr]seccomp.SyscallRule{
+			// The Sentry uses numeric names in the procfs fd directory.
+			// Absolute paths are confined by its chroot.
+			unix.SYS_GETXATTRAT: seccomp.PerArg{
+				seccomp.EqualTo(procSelfFD),
+				seccomp.AnyValue{}, // Pathname.
+				seccomp.EqualTo(0), // Follow the procfs magic link.
+				seccomp.AnyValue{},
+				seccomp.AnyValue{},
+				seccomp.EqualTo(16), // sizeof(struct xattr_args).
+			},
+			unix.SYS_LISTXATTRAT: seccomp.PerArg{
+				seccomp.EqualTo(procSelfFD),
+				seccomp.AnyValue{}, // Pathname.
+				seccomp.EqualTo(0), // Follow the procfs magic link.
+			},
+		}))
+	}
 	if access < HostFSReadWriteExistingFiles {
 		return rules
 	}
@@ -513,31 +517,39 @@ func hostFilesystemFilters(access HostFSAccess, vars precompiledseccomp.Values) 
 			seccomp.NonNegativeFD{},
 			seccomp.AnyValue{},
 		},
-		unix.SYS_SETXATTRAT: seccomp.PerArg{
-			seccomp.EqualTo(procSelfFD),
-			seccomp.AnyValue{}, // Pathname.
-			seccomp.EqualTo(0), // Follow the procfs magic link.
-			seccomp.AnyValue{},
-			seccomp.AnyValue{},
-			seccomp.EqualTo(16), // sizeof(struct xattr_args).
-		},
-		unix.SYS_REMOVEXATTRAT: seccomp.PerArg{
-			seccomp.EqualTo(procSelfFD),
-			seccomp.AnyValue{}, // Pathname.
-			seccomp.EqualTo(0), // Follow the procfs magic link.
-		},
-		unix.SYS_UTIMENSAT: seccomp.PerArg{
-			seccomp.EqualTo(procSelfFD),
-			seccomp.AnyValue{}, // Pathname.
-			seccomp.AnyValue{},
-			seccomp.EqualTo(0),
-		},
 		unix.SYS_FCHMODAT: seccomp.PerArg{
 			seccomp.EqualTo(procSelfFD),
 			seccomp.AnyValue{},
 			seccomp.AnyValue{},
 		},
 	}))
+	if usePathControlFDs {
+		rules.Merge(seccomp.MakeSyscallRules(map[uintptr]seccomp.SyscallRule{
+			unix.SYS_SETXATTRAT: seccomp.PerArg{
+				seccomp.EqualTo(procSelfFD),
+				seccomp.AnyValue{}, // Pathname.
+				seccomp.EqualTo(0), // Follow the procfs magic link.
+				seccomp.AnyValue{},
+				seccomp.AnyValue{},
+				seccomp.EqualTo(16), // sizeof(struct xattr_args).
+			},
+			unix.SYS_REMOVEXATTRAT: seccomp.PerArg{
+				seccomp.EqualTo(procSelfFD),
+				seccomp.AnyValue{}, // Pathname.
+				seccomp.EqualTo(0), // Follow the procfs magic link.
+			},
+		}))
+	}
+	if usePathControlFDs || access >= HostFSReadWrite {
+		// With legacy control FDs, only symlink timestamp updates need a
+		// pathname, which requires the full host filesystem access level.
+		rules.Add(unix.SYS_UTIMENSAT, seccomp.PerArg{
+			seccomp.EqualTo(procSelfFD),
+			seccomp.AnyValue{}, // Pathname.
+			seccomp.AnyValue{},
+			seccomp.EqualTo(0),
+		})
+	}
 	if access < HostFSReadWrite {
 		return rules
 	}
