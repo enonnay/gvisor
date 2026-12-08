@@ -1759,7 +1759,9 @@ func (l *Loader) run() error {
 	if err := l.k.Start(); err != nil {
 		return err
 	}
+	// LINT.IfChange
 	l.startupTimer.Reached("kernel started")
+	// LINT.ThenChange(../container/boot_bench_test.go)
 	l.root.procArgs.StartupTimeline.End()
 	l.root.procArgs.StartupTimeline = nil
 	switch l.state {
@@ -1940,9 +1942,9 @@ func (l *Loader) createContainerProcess(info *containerInfo) (*kernel.ThreadGrou
 	if err != nil {
 		return nil, nil, fmt.Errorf("importing fds: %w", err)
 	}
+	// CreateProcess takes its own reference if it succeeds.
+	defer fdTable.DecRef(ctx)
 	info.procArgs.StartupTimeline.Reached("FD table created")
-	// CreateProcess takes a reference on fdTable if successful. We won't need
-	// ours either way.
 	info.procArgs.FDTable = fdTable
 
 	if ttyFile != nil {
@@ -2032,8 +2034,6 @@ func (l *Loader) createContainerProcess(info *containerInfo) (*kernel.ThreadGrou
 	if err != nil {
 		return nil, nil, fmt.Errorf("creating process: %w", err)
 	}
-	// CreateProcess takes a reference on FDTable if successful.
-	info.procArgs.FDTable.DecRef(ctx)
 
 	// Install seccomp filters with the new task if there are any.
 	filter, err := buildOCISeccompFilter(info.conf, info.spec)
