@@ -2336,6 +2336,7 @@ cc_binary(
     deps = select_gtest() + [
         "//test/util:logging",
         "//test/util:multiprocess_util",
+        "//test/util:platform_util",
         "//test/util:posix_error",
         "//test/util:save_util",
         "//test/util:test_main",
@@ -5115,6 +5116,8 @@ cc_binary(
         "//test/util:socket_util",
         "//test/util:test_main",
         "//test/util:test_util",
+        "//test/util:timer_util",
+        "@com_google_absl//absl/time",
     ],
 )
 
